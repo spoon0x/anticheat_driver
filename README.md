@@ -14,7 +14,7 @@ A windows anticheat driver paired with a usermode game. Kernel driver uses diffe
 * Mode: X64 Debug
 * PlatformToolset: Windows Kernel Mode Driver 10.0
 * Linker: /INTEGRITYCHECK
-* AdditionalDependencies: $(DDK_LIB_PATH)cng.lib;$(DDK_LIB_PATH)fltMgr.lib;
+* AdditionalDependencies: `$(DDK_LIB_PATH)cng.lib;$(DDK_LIB_PATH)fltMgr.lib;`
 * Signing: SHA256
 * Entry: DriverEntry
 
