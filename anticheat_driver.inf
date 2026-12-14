@@ -1,0 +1,65 @@
+[Version]
+Signature   = "$Windows NT$"
+Class       = "ActivityMonitor"
+ClassGuid   = {b86dff51-a31e-4bac-b3cf-e8cfe75c9fc2}
+Provider    = %ManufacturerName%
+DriverVer   =
+CatalogFile = anticheat_driver.cat
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir          = 12
+MiniFilter.DriverFiles  = 12            ;%windir%\system32\drivers
+
+[DefaultInstall.NT$ARCH$]
+OptionDesc          = %ServiceDescription%
+CopyFiles           = MiniFilter.DriverFiles
+
+[DefaultInstall.NT$ARCH$.Services]
+AddService          = %ServiceName%,,MiniFilter.Service
+
+[DefaultUninstall.NT$ARCH$]
+LegacyUninstall     = 1
+DelFiles            = MiniFilter.DriverFiles
+
+[DefaultUninstall.NT$ARCH$.Services]
+DelService          = %ServiceName%,0x200 ;Ensure service is stopped before deleting
+
+[MiniFilter.Service]
+DisplayName      = %ServiceName%
+Description      = %ServiceDescription%
+ServiceBinary    = %12%\%DriverName%.sys
+Dependencies     = "FltMgr"
+ServiceType      = 2                            ;SERVICE_FILE_SYSTEM_DRIVER
+StartType        = 3                            ;SERVICE_DEMAND_START
+ErrorControl     = 1                            ;SERVICE_ERROR_NORMAL
+LoadOrderGroup   = "FSFilter Activity Monitor"
+AddReg           = MiniFilter.AddRegistry
+
+[MiniFilter.AddRegistry]
+HKR,,"DebugFlags",0x00010001 ,0x0
+HKR,,"SupportedFeatures",0x00010001,0x3
+HKR,"Instances","DefaultInstance",0x00000000,%DefaultInstance%
+HKR,"Instances\"%DefaultInstance%,"Altitude",0x00000000,%Instance1.Altitude%
+HKR,"Instances\"%DefaultInstance%,"Flags",0x00010001,%Instance1.Flags%
+
+[MiniFilter.DriverFiles]
+%DriverName%.sys
+
+[SourceDisksFiles]
+anticheat_driver.sys = 1,,
+
+[SourceDisksNames]
+1 = %DiskId1%,,,
+
+[Strings]
+ManufacturerName        = "YourCompany"
+ServiceDescription      = "anticheat_driver Mini-Filter Driver"
+ServiceName             = "anticheat_driver"
+DriverName              = "anticheat_driver"
+DiskId1                 = "anticheat_driver Device Installation Disk"
+
+;Instances specific information.
+DefaultInstance         = "anticheat_driver Instance"
+Instance1.Altitude      = "370030"
+Instance1.Flags         = 0x0
