@@ -4,7 +4,9 @@ A windows anticheat driver paired with a usermode game. Kernel driver uses diffe
 
 # Environment
 **OS** Windows 10 x64 Build 2004
+
 **Device** VirtualBox
+
 **Config** VBS disabled, Test-Signing enabled for tests
 
 # VS settings
