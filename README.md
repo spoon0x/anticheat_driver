@@ -3,11 +3,11 @@
 A windows anticheat driver paired with a usermode game. Kernel driver uses different cheat detection methods and anti dynamic analysis, the game includes a small custom vm and anti static analysis methods. Some detection methods used here are inspired by older versions of battleye and eac.
 
 # Environment
-**OS** Windows 10 x64 Build 2004
+**OS:** Windows 10 x64 Build 2004
 
-**Device** VirtualBox
+**Device:** VirtualBox
 
-**Config** VBS disabled, Test-Signing enabled for tests
+**Config:** VBS disabled, Test-Signing enabled for tests
 
 # VS settings
 **Driver:**
