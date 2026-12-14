@@ -58,13 +58,13 @@ Contains all the hardcoded variables (`GOBOOL_START`, `GAME_NAME`, `UM_KEY`), de
 ## Initialization and unload (Driver.c):
 Load initializes all security measures, scans for the game and sets up communication with it. Each step rolls back the previous steps if it fails
 **Steps:**
-* 1. Loads blocklist (`LoadDrvBlocklistPolicy`)
-* 2. Starts callback for driver and dll image load (`LoadImageNotifyRoutine`)
-* 3. Registers a filter for blocking dlls (`RegisterDllFilter`/`DllFilterMain`)
-* 4. Scans already loaded drivers and validates them with the blocklist (`ScanLoadedDrivers`)
-* 5. Registers handle stripping (`RegisterObCallback`)
-* 6. Starts system and game integrity monitor thread (`StartIntegrityThread`)
-* 7. Starts callback which scans for the game, sets up communication with usermode. It refuses to load game if system integrity is not safe (`ProcessNotifyCallback`)
+* 1\. Loads blocklist (`LoadDrvBlocklistPolicy`)
+* 2\. Starts callback for driver and dll image load (`LoadImageNotifyRoutine`)
+* 3\. Registers a filter for blocking dlls (`RegisterDllFilter`/`DllFilterMain`)
+* 4\. Scans already loaded drivers and validates them with the blocklist (`ScanLoadedDrivers`)
+* 5\. Registers handle stripping (`RegisterObCallback`)
+* 6\. Starts system and game integrity monitor thread (`StartIntegrityThread`)
+* 7\. Starts callback which scans for the game, sets up communication with usermode. It refuses to load game if system integrity is not safe (`ProcessNotifyCallback`)
 
 Unload terminates the game, stops integrity monitor and unregisters all callbacks, clears blocklist memory
 
