@@ -3,13 +3,14 @@
 #include "stripHandles.h"
 #include "maindefs.h"
 #include "integrity.h"
-
+#include "bugCheckScrub.h"
 
 extern KEVENT triggerIntegrityScanEvent;
 
 volatile BOOLEAN allowGameLoad = TRUE;
 LONG64 volatile gamePID = 0;
 LONG64 volatile parentPID = 0;
+
 
 //encrypts pointer of real indirectly called function. inverse of decryptPtr in usermode
 UINT64 EncryptPtr(_In_ UINT64 fn1, _In_ UINT64 fn2, _In_ UINT64 key)
@@ -96,6 +97,57 @@ VOID EncOpcodes(_In_ PUCHAR RawOps, _Out_ PCHAR EncOps, _In_ SIZE_T Len, _In_ UI
 }
 
 
+//must be attached before calling
+NTSTATUS GetVmExecAddy(_In_ PUCHAR Base, _Out_ PVOID* StartOut, _Out_ SIZE_T* SizeOut)
+{
+    PVOID imageBase = Base;
+    NTSTATUS status = STATUS_NOT_FOUND;
+
+    __try
+    {
+
+        PIMAGE_DOS_HEADER dosHeader = (PIMAGE_DOS_HEADER)imageBase;
+        if (dosHeader->e_magic != IMAGE_DOS_SIGNATURE)
+        {
+            status = STATUS_INVALID_IMAGE_FORMAT;
+            __leave;
+        }
+
+        PIMAGE_NT_HEADERS64 ntHeaders = (PIMAGE_NT_HEADERS64)((PUCHAR)imageBase + dosHeader->e_lfanew);
+        if (ntHeaders->Signature != IMAGE_NT_SIGNATURE) {
+            status = STATUS_INVALID_IMAGE_FORMAT;
+            __leave;
+        }
+
+
+        PIMAGE_SECTION_HEADER section = IMAGE_FIRST_SECTION(ntHeaders);
+        for (USHORT i = 0; i < ntHeaders->FileHeader.NumberOfSections; i++, section++)
+        {
+            if (RtlCompareMemory(section->Name, ".vmexec\0", 8) == 8)
+            {
+                PUCHAR secStart = (PUCHAR)imageBase + section->VirtualAddress;
+                ULONG secSize = section->Misc.VirtualSize;
+                
+                *StartOut = secStart;
+                *SizeOut = secSize;
+
+                return STATUS_SUCCESS;
+            }
+        }
+
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        KdPrint(("EXCEPTION_EXECUTE_HANDLER\n"));
+        status = GetExceptionCode();
+    }
+
+    return status;
+}
+
+
+
+
 
 //triggered when a process is opened. logs info of process and compares filename to find the game
 VOID ProcessNotifyCallback(
@@ -139,13 +191,63 @@ VOID ProcessNotifyCallback(
             PUCHAR base = (PUCHAR)PsGetProcessSectionBaseAddress(Process);
             PVOID payloadDest = GetPayloadAddress(Process, base);
 
+            NTSTATUS mdlStatus = STATUS_SUCCESS;
+
             if (base != NULL && payloadDest != NULL) {
 
                 DRIVER_PAYLOAD localPayload = { 0 };
                 SIZE_T bytes = 0;
 
+                
+
+                KAPC_STATE apcState;
+                PVOID vmExecAddy = 0;
+                SIZE_T vmExecSize = 0;
+                NTSTATUS lockStatus = STATUS_SUCCESS;
+
+                //locking mdl pages for bsod info scrub
+                {
+
+                    KeStackAttachProcess(Process, &apcState);
+
+                    GetVmExecAddy(base, &vmExecAddy, &vmExecSize);
+
+                    PVOID vmExecAddy_c = vmExecAddy;
+                    SIZE_T vmExecSize_c = vmExecSize;
+                    ULONG oldProtect = 0;
+
+
+                    NTSTATUS protStatus = ZwProtectVirtualMemory(ZwCurrentProcess(), &vmExecAddy_c, &vmExecSize_c, PAGE_EXECUTE_READWRITE, &oldProtect);
+
+                    //getting around rx protection. locked region will have write access even after resetting prot 
+                    if (NT_SUCCESS(protStatus))
+                    {
+                        if (!NT_SUCCESS(LockScrubRegion(1, vmExecAddy, vmExecSize, IoWriteAccess)))
+                            lockStatus = STATUS_UNSUCCESSFUL;
+
+                        vmExecAddy_c = vmExecAddy;
+                        vmExecSize_c = vmExecSize;
+                        ZwProtectVirtualMemory(ZwCurrentProcess(), &vmExecAddy_c, &vmExecSize_c, oldProtect, &oldProtect);
+                    }
+
+
+                    if (!NT_SUCCESS(LockScrubRegion(0, payloadDest, sizeof(DRIVER_PAYLOAD), IoWriteAccess)))
+                        lockStatus = STATUS_UNSUCCESSFUL;
+
+                    KeUnstackDetachProcess(&apcState);
+
+
+                    if (!NT_SUCCESS(lockStatus) || !NT_SUCCESS(protStatus))
+                    {
+                        mdlStatus = STATUS_UNSUCCESSFUL;
+                        CleanupMdlRegions();
+                    }
+
+                }
+               
+
                 //reads current usermode payload. values include MAGIC and anchors
-                if (NT_SUCCESS(MmCopyVirtualMemory(Process, payloadDest, PsGetCurrentProcess(), &localPayload, sizeof(localPayload), KernelMode, &bytes)))
+                if (NT_SUCCESS(MmCopyVirtualMemory(Process, payloadDest, PsGetCurrentProcess(), &localPayload, sizeof(localPayload), KernelMode, &bytes)) && NT_SUCCESS(mdlStatus))
                 {
                     //setting up payload to be written to usermode
                     localPayload.vm_section_key = UM_KEY;
@@ -189,7 +291,7 @@ VOID ProcessNotifyCallback(
                     SIZE_T tailOffset = FIELD_OFFSET(DRIVER_PAYLOAD, goBool) + sizeof(localPayload.goBool);
                     MmCopyVirtualMemory(PsGetCurrentProcess(), (PUCHAR)&localPayload + tailOffset, Process, (PUCHAR)payloadDest + tailOffset, sizeof(DRIVER_PAYLOAD) - tailOffset, KernelMode, &bytes);
 
-
+                    RtlSecureZeroMemory(&localPayload, sizeof(localPayload));
 
 
                     KeMemoryBarrier();
@@ -207,10 +309,14 @@ VOID ProcessNotifyCallback(
         }
 
     }
-    else {
+    else 
+    {
 
         if (InterlockedCompareExchangePointer((PVOID*)&gamePID, NULL, ProcessId) == ProcessId)
         {
+            //unlocking mdl pages on normal game shutdown
+            CleanupMdlRegions();
+
             KdPrint(("[Anticheat] [ProcessScan] Game closed, PID cleared. oldPID: %llu\n", (ULONG64)ProcessId));
             InterlockedExchangePointer((PVOID*)&parentPID, NULL);
             InterlockedExchangePointer((PVOID*)&gamePID, NULL);
