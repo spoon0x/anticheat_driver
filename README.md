@@ -31,6 +31,10 @@ A windows anticheat driver paired with a usermode game. Kernel driver uses diffe
 
 Removes sensitive data inside the game when a BugCheck is triggered
 
+**VM detection**
+
+Detects virtual machines using `__cpuid` bit checks, timing checks, core counts and synthetic MSRs
+
 **Driver blocklist**
 
 Validates driver authenticode and signature against `DriverSiPolicy.p7b` as well as a custom black/whitelist
@@ -138,7 +142,7 @@ MDL patching works by calling `IoAllocateMdl` and `MmProbeAndLockPages` on the e
 ## Scrubbing the game in case of BSOD dump (bugCheckScrub.c)
 Initialized in `Driver.c` by registering callbacks. `processScan.c` locks sections inside the game using MDL when the game is launched.
 
-When the system hits a BugCheck (BSOD) it triggers callbacks `BugcheckScrubCb_Reason` and `BugcheckScrubCb`. These callbacks overwrite all locked sections, currently these are `.vmexec` and `DriverPayload`. This is done to prevent static analysis using memory dumped by intentional crashes. It could be improved by also clearing sensitive data from the driver
+When the system hits a BugCheck (BSOD) it triggers callbacks `BugcheckScrubCb_Reason` and `BugcheckScrubCb`. These callbacks overwrite all locked sections, currently these are `.vmexec` and `DriverPayload`. This is done to prevent static analysis using memory dumped by intentional crashes. It could be improved by also clearing sensitive data from the driver. Tested with `NotMyFault` high IRQL fault (kernel-mode)
 
 
 ## Finding the game and setting up communication (processScan.c)
@@ -159,11 +163,16 @@ Note: `goBool is a UINT64`
 On exit it clears `gamePID` and `parentPID` if they match the process and unlocks locked mdl pages
 
 
-## System and game integrity validation (integrity.c and systemInteg.c)
+## System and game integrity validation (integrity.c, systemInteg.c and vmChecks.c)
 ### System
 `integrityMonitorThread` runs immediately on first loop and then every 2 seconds
 
-`SystemEnvTrusted` checks whether the system is safe to run in, it determines this by checking that there is no kernel debugger attached, that kernel debugging is disabled, code integrity signature enforcement is enabled and that testsigning is disabled (testsigning check is disabled for testing). HVCI could also be added.
+`SystemEnvTrusted` checks whether the system is safe to run in, it determines this by checking that there is no kernel debugger attached, that kernel debugging is disabled, code integrity signature enforcement is enabled and that testsigning is disabled (testsigning check is disabled for testing). HVCI could also be added. `InsideVM` is called from `SystemEnvTrusted`, it performs 4 checks.
+
+* `InsideVM_cpuidBits` calls `__cpuid` to read vendorName, hypervisor and hypervisor feature bits. If any of these don't match what is expected they are flagged.
+* `InsideVM_cpuCount` counts physical cpu cores, l1 and l2 caches. If any of these dont match the expected size or there is a count mismatch this function flags it.
+* `InsideVM_cpuidTiming` checks machine speed by measuring how long a single `__cpuid` call takes. It takes the lowest of `CPUID_TIMING_SAMPLES` samples. If the fastest execution time is higher than `CPUID_VM_MAX_TIMING` it gets flagged.
+* `InsideVM_syntheticMsr` checks for known synthetic msr values by calling `__readmsr` on them and checking if error `STATUS_PRIVILEGED_INSTRUCTION ` occurs. If it doesn't it means the driver is inside a VM
 
 Checks for manually mapped driver threads (from `mappedDrivers.c`).
 
