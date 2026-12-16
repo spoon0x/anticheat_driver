@@ -1,12 +1,12 @@
 #include "terminate.h"
-
+#include "bugCheckScrub.h"
 
 #define PROCESS_VM_OPERATION 0x0008
 #define PROCESS_VM_READ      0x0010
 #define PROCESS_VM_WRITE     0x0020
 
 //overwrites the entire .text and .vmexec section with 0xFF
-NTSTATUS TerminateWithCorruption(PEPROCESS _In_ Game)
+NTSTATUS TerminateWithCorruption(_In_ PEPROCESS Game)
 {
     if (Game == NULL) 
     {
@@ -104,8 +104,11 @@ NTSTATUS TerminateWithCorruption(PEPROCESS _In_ Game)
 }
 
 //2 methods for closing the game
-VOID Terminate(PEPROCESS _In_ Game)
+VOID Terminate(_In_ PEPROCESS Game)
 {
+
+    CleanupMdlRegions();
+
     HANDLE hProc = NULL;
     if (NT_SUCCESS(ObOpenObjectByPointer(Game, OBJ_KERNEL_HANDLE, NULL, 0x1, *PsProcessType, KernelMode, &hProc))) {
         ZwTerminateProcess(hProc, STATUS_ACCESS_VIOLATION);
