@@ -8,11 +8,17 @@
 #include "piddb.h"
 #include "maindefs.h"
 #include "policy.h"
+#include "bugCheckScrub.h"
 
 #pragma warning (disable : 4702)
 
 VOID DriverUnload(_In_ PDRIVER_OBJECT DriverObject);
 extern volatile LONG64 gamePID;
+
+
+UCHAR dumpTag[16] = "AC_DMP";
+KBUGCHECK_CALLBACK_RECORD bugCallbackRecord = { 0 };
+KBUGCHECK_REASON_CALLBACK_RECORD bugReasonRecord = { 0 };
 
 NTSTATUS DriverEntry(
     _In_ PDRIVER_OBJECT DriverObject,
@@ -44,7 +50,7 @@ NTSTATUS DriverEntry(
     KdPrint(("[Anticheat] PsSetLoadImageNotifyRoutine status: 0x%08X\n", status));
     if (!NT_SUCCESS(status)) {
         KdPrint(("[Anticheat] PsSetLoadImageNotifyRoutine failed: 0x%08X\n", status));
-        FreeDrvBlocklistPolicy();
+        UnloadPolicyDB();
         return status;
     }
 
@@ -56,7 +62,7 @@ NTSTATUS DriverEntry(
     if (!NT_SUCCESS(status)) {
         KdPrint(("[Anticheat] RegisterDllFilter failed: 0x%08X\n", status));
         PsRemoveLoadImageNotifyRoutine(LoadImageNotifyRoutine);
-        FreeDrvBlocklistPolicy();
+        UnloadPolicyDB();
         return status;
     }
 
@@ -74,7 +80,7 @@ NTSTATUS DriverEntry(
         KdPrint(("[Anticheat] RegisterObCallback failed: 0x%08X\n", status));
         UnregisterDllFilter();
         PsRemoveLoadImageNotifyRoutine(LoadImageNotifyRoutine);
-        FreeDrvBlocklistPolicy();
+        UnloadPolicyDB();
         return status;
     }
 
@@ -91,7 +97,7 @@ NTSTATUS DriverEntry(
         UnregisterObCallback();
         UnregisterDllFilter();
         PsRemoveLoadImageNotifyRoutine(LoadImageNotifyRoutine);
-        FreeDrvBlocklistPolicy();
+        UnloadPolicyDB();
         return status;
     }
 
@@ -123,11 +129,48 @@ NTSTATUS DriverEntry(
         UnregisterObCallback();
         UnregisterDllFilter();
         PsRemoveLoadImageNotifyRoutine(LoadImageNotifyRoutine);
-        FreeDrvBlocklistPolicy();
+        UnloadPolicyDB();
         return status;
     }
 
+    KeInitializeCallbackRecord(&bugCallbackRecord);
 
+    
+    //clear game memory when callback is triggered
+
+    BOOLEAN cbSuccess = KeRegisterBugCheckCallback(&bugCallbackRecord, BugcheckScrubCb, dumpTag, sizeof(dumpTag), (PUCHAR)"AnticheatBugCB");
+    KdPrint(("[Anticheat] KeRegisterBugCheckCallback cbSuccess: 0x%08X\n", cbSuccess));
+
+    
+    if (!cbSuccess) {
+        KdPrint(("[Anticheat] KeRegisterBugCheckCallback failed: 0x%08X\n", cbSuccess));
+        PsSetCreateProcessNotifyRoutineEx(ProcessNotifyCallback, TRUE);
+        StopIntegrityThread();
+        UnregisterObCallback();
+        UnregisterDllFilter();
+        PsRemoveLoadImageNotifyRoutine(LoadImageNotifyRoutine);
+        UnloadPolicyDB();
+        return STATUS_FAILED_DRIVER_ENTRY;
+    }
+
+
+    //newer version of KeRegisterBugCheckCallback
+
+    KeInitializeCallbackRecord(&bugReasonRecord);
+    cbSuccess = KeRegisterBugCheckReasonCallback(&bugReasonRecord, BugcheckScrubCb_Reason, KbCallbackSecondaryDumpData, (PUCHAR)"AnticheatBugReasonCB");
+    KdPrint(("[Anticheat] KeRegisterBugCheckReasonCallback cbSuccess: 0x%08X\n", cbSuccess));
+
+    if (!cbSuccess) {
+        KdPrint(("[Anticheat] KeRegisterBugCheckReasonCallback failed: 0x%08X\n", cbSuccess));
+        KeDeregisterBugCheckCallback(&bugCallbackRecord);
+        PsSetCreateProcessNotifyRoutineEx(ProcessNotifyCallback, TRUE);
+        StopIntegrityThread();
+        UnregisterObCallback();
+        UnregisterDllFilter();
+        PsRemoveLoadImageNotifyRoutine(LoadImageNotifyRoutine);
+        UnloadPolicyDB();
+        return STATUS_FAILED_DRIVER_ENTRY;
+    }
 
 
     /*
@@ -138,12 +181,15 @@ NTSTATUS DriverEntry(
 
         KdPrint(("[Anticheat] EARLY EXIT\n"));
 
+        KeDeregisterBugCheckReasonCallback(&bugReasonRecord);
+        KeDeregisterBugCheckCallback(&bugCallbackRecord);
         PsSetCreateProcessNotifyRoutineEx(ProcessNotifyCallback, TRUE);
+        CleanupMdlRegions();
         StopIntegrityThread();
         UnregisterObCallback();
         UnregisterDllFilter();
         PsRemoveLoadImageNotifyRoutine(LoadImageNotifyRoutine);
-        FreeDrvBlocklistPolicy();
+        UnloadPolicyDB();
         return status;
     }
     */
@@ -178,11 +224,15 @@ VOID DriverUnload(_In_ PDRIVER_OBJECT DriverObject) {
     }
         
 
-    
-    
-
     //unregistering in reverse order
+    KeDeregisterBugCheckReasonCallback(&bugReasonRecord);
+    KeDeregisterBugCheckCallback(&bugCallbackRecord);    
+
     PsSetCreateProcessNotifyRoutineEx(ProcessNotifyCallback, TRUE);
+
+    CleanupMdlRegions();
+
+
     StopIntegrityThread();
     UnregisterObCallback();
     UnregisterDllFilter();
