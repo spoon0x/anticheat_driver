@@ -54,7 +54,7 @@ BOOLEAN InsideVM_cpuidBits(_Out_ BOOLEAN* IsHost)
 BOOLEAN InsideVM_cpuidTiming(VOID)
 {
     INT32 regs[4] = { 0 };
-    UINT64 cycles = MAXULONG64;
+    UINT64 cyclesLowest = MAXULONG64;
 
     __cpuid(regs, 0);
 
@@ -77,8 +77,8 @@ BOOLEAN InsideVM_cpuidTiming(VOID)
         //calculate timing diff. if start >= end MAXULONG64 is used
         if (end > start) {
             UINT64 delta = end - start;
-            if (delta < cycles) {
-                cycles = delta;
+            if (delta < cyclesLowest) {
+                cyclesLowest = delta;
             }
         }
     }
@@ -86,7 +86,7 @@ BOOLEAN InsideVM_cpuidTiming(VOID)
     //if ((cycles > CPUID_VM_MAX_TIMING))
         //KdPrint(("[Anticheat] [SysInteg] CPUID cycles too high\n"));
 
-    return (cycles > CPUID_VM_MAX_TIMING);
+    return (cyclesLowest > CPUID_VM_MAX_TIMING);
 }
 
 
@@ -187,7 +187,7 @@ BOOLEAN InsideVM_cpuCount(VOID)
 }
 
 
-//common spoofed msr values
+//common synthetic msr values
 BOOLEAN InsideVM_syntheticMsr(VOID)
 {
     //must be <= APC_LEVEL because of try except
@@ -213,7 +213,8 @@ BOOLEAN InsideVM_syntheticMsr(VOID)
             return TRUE;
         }
         __except (EXCEPTION_EXECUTE_HANDLER) {
-            //expected normal os error
+            //an expected normal machine error
+            //STATUS_PRIVILEGED_INSTRUCTION 
         }
     }
 
