@@ -1,5 +1,6 @@
 #include "systemInteg.h"
 #include "maindefs.h"
+#include "vmChecks.h"
 
 //checks if a kernel debugger is currently attached
 BOOLEAN KernelDebuggerAttached(VOID)
@@ -64,7 +65,7 @@ BOOLEAN IntegrityCheck(VOID)
 
     //testsigning must be disabled
     if ((ciInfo.CodeIntegrityOptions & CODEINTEGRITY_OPTION_TESTSIGN) != 0) {
-        KdPrint(("[Anticheat] [SysInteg] Test-Signing mode is ENABLED!\n"));
+        KdPrint(("[Anticheat] [SysInteg] Test-Signing mode is ENABLED\n"));
         return TRUE;
     }
 
@@ -74,12 +75,25 @@ BOOLEAN IntegrityCheck(VOID)
 
     //debug must be disabled
     if ((ciInfo.CodeIntegrityOptions & CODEINTEGRITY_OPTION_DEBUGMODE_ENABLED) != 0) {
-        KdPrint(("[Anticheat] [SysInteg] Kernel Debug Mode is ENABLED in CI!\n"));
+        KdPrint(("[Anticheat] [SysInteg] Kernel Debug Mode is ENABLED in CI\n"));
         return TRUE;
     }
 
+#ifndef DISABLE_VM_CHECKS
+    if (InsideVM())
+    {
+        KdPrint(("[Anticheat] [SysInteg] Running inside VM\n"));
+        return TRUE;
+    } 
+#endif   
+     
+
     return FALSE;
 }
+
+
+
+
 
 
 
