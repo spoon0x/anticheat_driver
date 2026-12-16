@@ -43,6 +43,9 @@ typedef struct _DRIVER_PAYLOAD {
 //recommended undefined for full security, defined for testing on a different win version
 #define BLOCK_WIN_VERSION_SPECIFIC_FUNCTIONS
 
+//define to prevent debug spam
+//#define DISABLE_VM_CHECKS
+
 
 //driver um comms
 #define PAYLOAD_MAGIC 0x414E544947414D45 //ANTIGAME
