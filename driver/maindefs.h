@@ -1,13 +1,37 @@
 #pragma once
 #include <ntdef.h>
 
+#define SHA256_LEN 32
+
 typedef struct _SIGSCAN_DATA {
     UCHAR* pattern;
     UCHAR* mask;
     ULONG size;
     LONG adjustment;
 } SIGSCAN_DATA, * PSIGSCAN_DATA;
-#define SHA256_LEN 32
+
+#pragma pack(push, 1)
+typedef struct _DRIVER_PAYLOAD {
+    UINT64 magic;              //0x414E544947414D45 ("ANTIGAME")
+    UINT64 vm_section_key;     //decrypts .vmexec, must be the same here, in game and, and in the python script. named userKeyCpl in usermode
+    UINT64 session_key;        //decrypts vm opcodes and pointers. random each game launch
+    UINT64 opsLen;
+    CHAR     opcodes[256];
+    volatile UINT32 goBool;
+
+    UINT64 anchor_print_1;
+    UINT64 anchor_print_2;
+    UINT64 anchor_pause_1;
+    UINT64 anchor_pause_2;
+    UINT64 anchor_add_1;
+    UINT64 anchor_add_2;
+
+    UINT64 printOp_address;
+    UINT64 systemCall_address;
+    UINT64 addF_address;
+} DRIVER_PAYLOAD, * PDRIVER_PAYLOAD;
+#pragma pack(pop)
+
 
 
 //MAIN FILE FOR DRIVER UPDATES
@@ -52,6 +76,7 @@ extern const SIGSCAN_DATA PiDDBCacheTable_sigscan;
 extern const SIGSCAN_DATA MmUnloadedDrivers_sigscan;
 extern const SIGSCAN_DATA PiDDBLock_sigscan;
 extern const SIGSCAN_DATA PsLoadedModuleList_sigscan;
+
 
 
 
