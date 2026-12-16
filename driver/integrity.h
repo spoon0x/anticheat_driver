@@ -2,6 +2,7 @@
 #include <ntifs.h>
 #include <ntimage.h>
 #include "processScan.h"
+#include "maindefs.h"
 
 #define FNV1A_64_OFFSET_BASIS 14695981039346656037ULL
 #define FNV1A_64_PRIME        1099511628211ULL
