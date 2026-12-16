@@ -3,18 +3,18 @@
 A windows anticheat driver paired with a usermode game. Kernel driver uses different cheat detection methods and anti dynamic analysis, the game includes a small custom vm and anti static analysis methods. Some detection methods used here are inspired by older versions of battleye and eac.
 
 # Environment
-**OS** Windows 10 x64 Build 2004
+**OS:** Windows 10 x64 Build 2004
 
-**Device** VirtualBox
+**Device:** VirtualBox
 
-**Config** VBS disabled, Test-Signing enabled for tests
+**Config:** VBS disabled, Test-Signing enabled for tests
 
 # VS settings
 **Driver:**
 * Mode: X64 Debug
 * PlatformToolset: Windows Kernel Mode Driver 10.0
 * Linker: /INTEGRITYCHECK
-* AdditionalDependencies: $(DDK_LIB_PATH)cng.lib;$(DDK_LIB_PATH)fltMgr.lib;
+* AdditionalDependencies: `$(DDK_LIB_PATH)cng.lib;$(DDK_LIB_PATH)fltMgr.lib;`
 * Signing: SHA256
 * Entry: DriverEntry
 
@@ -28,33 +28,42 @@ A windows anticheat driver paired with a usermode game. Kernel driver uses diffe
 
 # Features
 **BSOD dump memory scrubbing**
+
 Removes sensitive data inside the game when a BugCheck is triggered
 
 **Driver blocklist**
+
 Validates driver authenticode and signature against `DriverSiPolicy.p7b` as well as a custom black/whitelist
 
 **Manually mapped driver detection**
+
 Checks system (PID 4) threads for execution outside of valid driver space with stack walking
 
 **DLL injection prevention**
+
 Monitors image loading and prevents DLLs from loading using a filter (`Data->IoStatus.Status = 0xC000009A;`) and a physical memory patch as backup (`xor eax, eax; ret;`)
 
 **Handle stripping**
+
 Intercepts handles opened on the game and removes dangerous privileges
 
 **Direct memory communication**
+
 Avoids IOCTLs, finds the location of communication payload by searching for magic bytes
 
 **System and game integrity checks**
+
 Verifies that there are no kernel debuggers active or enabled, that test signing is disabled (inactive for testing) and that standard code integrity is enabled, HVCI is allowed to be off. Hashes and rechecks `.text`, `.dprot`, `.vmexec` and `DriverPayload` of the game using FNV-1a
 
 **Game encryption and VM**
+
 The main logic in the game runs inside a VM, the encrypted instructions for this vm and the decryption keys are passed by the driver to usermode using `DriverPayload`, instructions are encrypted using a randomly generated session key. This VM secton (`.vmexec`) is encrypted on disk using python after compilation and decrypted then reencrypted inside the game using vm_section_key
 
 
 # Anticheat driver:
 
 ## maindefs.h
+
 Contains all the hardcoded variables (`GOBOOL_START`, `GAME_NAME`, `UM_KEY`), definitions (`ALLOW_TESTSIGN`, `BLOCK_WIN_VERSION_SPECIFIC_FUNCTIONS`) and settings (`black/whitelists`, `signatures for scans`, `ops passed to usermode`) are defined here. Most of these should be moved to a server if ever implemented
 
 
