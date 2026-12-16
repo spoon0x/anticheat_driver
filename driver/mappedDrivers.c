@@ -110,7 +110,7 @@ BOOLEAN InspectSystemThreadStack(_In_ HANDLE ThreadId, _In_ PRTL_PROCESS_MODULES
         return FALSE;
     }
 
-    RtlZeroMemory(stackContext, sizeof(STACK_WALK_APC));
+    RtlSecureZeroMemory(stackContext, sizeof(STACK_WALK_APC));
     KeInitializeEvent(&stackContext->Done, NotificationEvent, FALSE);
     stackContext->RefCount = 2; //1 for caller + 1 for APC
 
