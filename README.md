@@ -3,18 +3,18 @@
 A windows anticheat driver paired with a usermode game. Kernel driver uses different cheat detection methods and anti dynamic analysis, the game includes a small custom vm and anti static analysis methods. Some detection methods used here are inspired by older versions of battleye and eac.
 
 # Environment
-**OS:** Windows 10 x64 Build 2004
+**OS** Windows 10 x64 Build 2004
 
-**Device:** VirtualBox
+**Device** VirtualBox
 
-**Config:** VBS disabled, Test-Signing enabled for tests
+**Config** VBS disabled, Test-Signing enabled for tests
 
 # VS settings
 **Driver:**
 * Mode: X64 Debug
 * PlatformToolset: Windows Kernel Mode Driver 10.0
 * Linker: /INTEGRITYCHECK
-* AdditionalDependencies: `$(DDK_LIB_PATH)cng.lib;$(DDK_LIB_PATH)fltMgr.lib;`
+* AdditionalDependencies: $(DDK_LIB_PATH)cng.lib;$(DDK_LIB_PATH)fltMgr.lib;
 * Signing: SHA256
 * Entry: DriverEntry
 
@@ -27,6 +27,9 @@ A windows anticheat driver paired with a usermode game. Kernel driver uses diffe
 
 
 # Features
+**BSOD dump memory scrubbing**
+Removes sensitive data inside the game when a BugCheck is triggered
+
 **Driver blocklist**
 Validates driver authenticode and signature against `DriverSiPolicy.p7b` as well as a custom black/whitelist
 
@@ -65,6 +68,7 @@ Load initializes all security measures, scans for the game and sets up communica
 * 5\. Registers handle stripping (`RegisterObCallback`)
 * 6\. Starts system and game integrity monitor thread (`StartIntegrityThread`)
 * 7\. Starts callback which scans for the game, sets up communication with usermode. It refuses to load game if system integrity is not safe (`ProcessNotifyCallback`)
+* 8\. Starts callbacks which clear game memory during BSOD (`KeRegisterBugCheckReasonCallback` and `KeRegisterBugCheckCallback`)
 
 Unload terminates the game, stops integrity monitor and unregisters all callbacks, clears blocklist memory
 
@@ -122,13 +126,18 @@ When a DLL is loading into the game its path is checked, if it belongs to a syst
 MDL patching works by calling `IoAllocateMdl` and `MmProbeAndLockPages` on the entry address and patching the first bytes with `xor eax, eax` and `ret` or `ret 0x0c` on 32 bit DLLs. This could also be improved since this method blocks the DLL from being loaded at all until system reboot/file change due to the system cache. Other methods i've tried fail with page protection/access violation errors.
 
 
+## Scrubbing the game in case of BSOD dump (bugCheckScrub.c)
+Initialized in `Driver.c` by registering callbacks. `processScan.c` locks sections inside the game using MDL when the game is launched.
 
+When the system hits a BugCheck (BSOD) it triggers callbacks `BugcheckScrubCb_Reason` and `BugcheckScrubCb`. These callbacks overwrite all locked sections, currently these are `.vmexec` and `DriverPayload`. This is done to prevent static analysis using memory dumped by intentional crashes. It could be improved by also clearing sensitive data from the driver
 
 
 ## Finding the game and setting up communication (processScan.c)
 `ProcessNotifyCallback` triggers when a new process is created. When that happens it checks whether the driver already holds a `gamePID` and performs an atomic exchange then checks if `allowGameLoad` is set to true, if it's not it forces `CreateInfo->CreationStatus = STATUS_ACCESS_DENIED`.
 
 If the game is allowed to load, the driver finds the communication payload inside the game by scanning for `PAYLOAD_MAGIC (ANTIGAME)`. It  creates a payload with a randomly generated `session_key`, the static `vm_section_key (UM_KEY 0xDEADBEEFDEADBEEF)`, opcodes used for the usermode VM which are encrypted with the `session_key`, opcode lenght and function pointers which are resolved from usermode provided anchors and then encrypted with `session_key`. This payload is then written to the game, after a `KeMemoryBarrier` call the goBool part of the payload is written to signal the game to start.
+
+This payload and the `.vmexec` section are also locked with mdl for `bugCheckScrub.c` callbacks
 
 Function pointers are resolved by checking `anchor1 location` and `anchor2 location` doubling the difference and adding it to `anchor1`
 
@@ -138,7 +147,7 @@ This callback also hashes the encrypted `.vmexec` and `localPayload` (ignoring g
 
 Note: `goBool is a UINT64`
 
-On exit it clears `gamePID` and `parentPID` if they match the process
+On exit it clears `gamePID` and `parentPID` if they match the process and unlocks locked mdl pages
 
 
 ## System and game integrity validation (integrity.c and systemInteg.c)
