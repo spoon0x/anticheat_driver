@@ -60,7 +60,7 @@ VOID FreeDB(_Inout_ POLICY_DB* DB)
         ExFreePoolWithTag(DB->signers, POLICY_POOL_TAG);
     }
 
-    RtlZeroMemory(DB, sizeof(*DB));
+    RtlSecureZeroMemory(DB, sizeof(*DB));
 }
 
 //validates that the policy fits the expected structure and version
@@ -250,7 +250,7 @@ BOOLEAN ReadSigStr(_Inout_ POLICY_DATA* PolData, _Out_ WCHAR* StrOut)
 
 
 
-    RtlZeroMemory(StrOut, MAX_STR_SIZE * sizeof(WCHAR));
+    RtlSecureZeroMemory(StrOut, MAX_STR_SIZE * sizeof(WCHAR));
 
     if (!ReadWithPadding(PolData, &readData, &readSize, TRUE))
         return FALSE;
