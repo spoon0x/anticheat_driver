@@ -167,8 +167,9 @@ On exit it clears `gamePID` and `parentPID` if they match the process and unlock
 ### System
 `integrityMonitorThread` runs immediately on first loop and then every 2 seconds
 
-`SystemEnvTrusted` checks whether the system is safe to run in, it determines this by checking that there is no kernel debugger attached, that kernel debugging is disabled, code integrity signature enforcement is enabled and that testsigning is disabled (testsigning check is disabled for testing). HVCI could also be added. `InsideVM` is called from `SystemEnvTrusted`, it performs 4 checks.
+`SystemEnvTrusted` checks whether the system is safe to run in, it determines this by checking that there is no kernel debugger attached, that kernel debugging is disabled, code integrity signature enforcement is enabled and that testsigning is disabled (testsigning check is disabled for testing). HVCI could also be added. 
 
+`InsideVM` is called from `SystemEnvTrusted` and checks for:
 * `InsideVM_cpuidBits` calls `__cpuid` to read vendorName, hypervisor and hypervisor feature bits. If any of these don't match what is expected they are flagged.
 * `InsideVM_cpuCount` counts physical cpu cores, l1 and l2 caches. If any of these dont match the expected size or there is a count mismatch this function flags it.
 * `InsideVM_cpuidTiming` checks machine speed by measuring how long a single `__cpuid` call takes. It takes the lowest of `CPUID_TIMING_SAMPLES` samples. If the fastest execution time is higher than `CPUID_VM_MAX_TIMING` it gets flagged.
