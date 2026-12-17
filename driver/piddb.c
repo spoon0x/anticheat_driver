@@ -13,6 +13,9 @@ ULONG PiDDBSnapCount = 0;
 ULONG PiDDBSnapMax = 0;
 PUCHAR poolTable_ptr = 0;
 
+NTSTATUS GetPTEProtection(_In_ ULONG64 Cr3, _In_ PVOID VirtualAddy, _Out_ PULONG ProtOut, _Out_ PBOOLEAN OwnerOut);
+BOOLEAN IsExecutable(_In_ ULONG Protection);
+
 
 //simple signature scan
 UINT64 SigScanDirect(_In_ PVOID StartAddress, _In_ PVOID EndAddress, _In_ const UCHAR Pattern[], _In_ const UCHAR Mask[], _In_ ULONG PatternSize)
@@ -185,7 +188,7 @@ g_KernelHashBucketList and piddb + mmunloaded comparison
 check deletecount and allocateroutine in piddb. TableContext, CompareRoutine, AllocateRoutine, FreeRoutine must point inside ntoskrnl
 */
 
-//enumerates PiDDBCacheTable and MmUnloadedDrivers for mismatches and signs of tampering
+//enumerates PiDDBCacheTable and MmUnloadedDrivers for mismatches and signs of tampering. enumerates loaded modules for mapped drivers
 //GetVarsForPiDDBCheck sigscan signatures are version dependant
 NTSTATUS EnumUnloadedDrivers(VOID)
 {
@@ -320,7 +323,7 @@ NTSTATUS EnumUnloadedDrivers(VOID)
                     tsArr[tsArrI] = curTs;
                 }
                 else {
-                    KdPrint(("[Anticheat] [PiDDB] expectedCount does not match real entry count. expected: %ul real: %lu\n", expectedCount, tsArrI));
+                    KdPrint(("[Anticheat] [PiDDB] expectedCount does not match real entry count. expected: %lu real: %lu\n", expectedCount, tsArrI));
                     status = -1;
                 }
 
@@ -388,7 +391,7 @@ NTSTATUS EnumUnloadedDrivers(VOID)
 
                 if (curTs == 0 || curTs == MAXULONG)
                 {
-                    KdPrint(("[Anticheat] [PiDDB] Invalid TimeDateStamp detected %ul\n", curTs));
+                    KdPrint(("[Anticheat] [PiDDB] Invalid TimeDateStamp detected %lu\n", curTs));
                     status = -1;
                 }
 
@@ -404,7 +407,7 @@ NTSTATUS EnumUnloadedDrivers(VOID)
             }
 
 
-            if (PiDDBSnap && foundInSnapCount < prevSnapCount) {
+            if (PiDDBSnap && foundInSnapCount < prevSnapCount && expectedCount < prevSnapCount) {
                 KdPrint(("[Anticheat] [PiDDB] PiDDBSnap entry missing from live data\n"));
                 status = -1;
             }
@@ -465,6 +468,130 @@ NTSTATUS EnumUnloadedDrivers(VOID)
                     }
                 }
             }*/
+
+
+
+            //scanning executable driver sections for pe headers, cleared pe headers, zeroed memory  (sinmapper)
+            PKLDR_DATA_TABLE_ENTRY loadedEntry = (PKLDR_DATA_TABLE_ENTRY)PsLoadedModuleList->Flink;
+            while ((PLIST_ENTRY)loadedEntry != PsLoadedModuleList)
+            {
+                PUCHAR base = (PUCHAR)loadedEntry->DllBase;
+                if (base != NULL && MmIsAddressValid(base))
+                {
+                    PIMAGE_DOS_HEADER dosHeader = (PIMAGE_DOS_HEADER)base;
+
+                    if (dosHeader->e_magic == IMAGE_DOS_SIGNATURE && dosHeader->e_lfanew > 0 && (ULONG)dosHeader->e_lfanew < loadedEntry->SizeOfImage)
+                    {
+                        PIMAGE_NT_HEADERS ntHeaders = (PIMAGE_NT_HEADERS)(base + dosHeader->e_lfanew);
+
+                        if (MmIsAddressValid(ntHeaders) && ntHeaders->Signature == IMAGE_NT_SIGNATURE)
+                        {
+
+                            PIMAGE_SECTION_HEADER section = IMAGE_FIRST_SECTION(ntHeaders);
+                            USHORT secNum = ntHeaders->FileHeader.NumberOfSections;
+
+                            for (USHORT i = 0; i < secNum; i++, section++)
+                            {
+                                PVOID secAddy = base + section->VirtualAddress;
+                                ULONG secSize = section->Misc.VirtualSize;
+
+                                ULONG protection = 0;
+                                BOOLEAN owner = FALSE;
+
+                                GetPTEProtection(__readcr3(), (PVOID)secAddy, &protection, &owner);
+                                BOOLEAN isExec = IsExecutable(protection);
+
+                                
+
+                                BOOLEAN peDetected = FALSE;
+                                BOOLEAN allZero = TRUE;
+                                BOOLEAN allZeroInPE = TRUE;
+                                BOOLEAN textFound = FALSE;
+
+                                if ((section->Characteristics & IMAGE_SCN_MEM_EXECUTE) == 0 && isExec && secSize != 0)
+                                {
+
+                                    PUCHAR execCopy = (PUCHAR)ExAllocatePool2(POOL_FLAG_NON_PAGED, secSize, SCAN_POOL_TAG);
+
+                                    SIZE_T bytesRead = 0;
+                                    MM_COPY_ADDRESS srcAddy = { 0 };
+                                    srcAddy.VirtualAddress = (PVOID)secAddy;
+
+                                    NTSTATUS cpyStatus = STATUS_UNSUCCESSFUL;
+
+
+                                    if (execCopy)
+                                        cpyStatus = MmCopyMemory(execCopy, srcAddy, secSize, MM_COPY_MEMORY_VIRTUAL, &bytesRead);
+
+                                    //if a section was created without exec perms and is flipped to exec in pte 
+                                    if (NT_SUCCESS(cpyStatus) && bytesRead == secSize)
+                                    {
+
+                                        for (SIZE_T offset = 0; offset < secSize; offset++)
+                                        {
+                                            //zeroed PE and non zero text loc
+                                            if (execCopy[offset] != 0)
+                                            {
+                                                if (offset < HEADER_SIZE)
+                                                    allZeroInPE = FALSE;
+
+                                                if (offset >= HEADER_SIZE && offset < HEADER_SIZE + 0x10)
+                                                    textFound = TRUE;
+                                                allZero = FALSE;
+                                            }
+
+                                            //pe header
+                                            if (offset + sizeof(IMAGE_DOS_HEADER) <= secSize && execCopy[offset] == 0x4D && execCopy[offset + 1] == 0x5A)
+                                            {
+                                                PIMAGE_DOS_HEADER dos = (PIMAGE_DOS_HEADER)(execCopy + offset);
+                                                if (dos->e_lfanew > 0 && dos->e_lfanew < 0x400 && (offset + dos->e_lfanew + sizeof(ULONG)) <= secSize)
+                                                {
+
+                                                    ULONG peSig = *(ULONG*)(execCopy + offset + dos->e_lfanew);
+                                                    if (peSig == IMAGE_NT_SIGNATURE) {
+                                                        peDetected = TRUE;
+                                                    }
+
+
+                                                }
+                                            }
+
+                                        }
+
+
+                                        if (peDetected) {
+                                            KdPrint(("Found PE in %wZ %-8.8s\n", &loadedEntry->BaseDllName, section->Name));
+                                            status = -1;
+                                        }
+
+                                        /*
+                                        if (allZero)
+                                        {
+                                            KdPrint(("Found zeroed executable section in %wZ %-8.8s\n", loadedEntry->BaseDllName, section->Name));
+                                        }*/
+
+                                        if (allZeroInPE && textFound) {
+                                            KdPrint(("Found cleared PE and mapped text in %wZ %-8.8s\n", &loadedEntry->BaseDllName, section->Name));
+                                            status = -1;
+                                        }
+
+                                    }
+
+                                    if (execCopy)
+                                        ExFreePoolWithTag(execCopy, SCAN_POOL_TAG);
+
+
+                                }
+
+                            }
+                        }
+                    }
+                }
+
+                loadedEntry = (PKLDR_DATA_TABLE_ENTRY)loadedEntry->InLoadOrderLinks.Flink;
+            }
+
+
 
 
             //checking if PsLoadedModuleList drivers are in piddb
@@ -736,7 +863,8 @@ free_and_return:
 
 
 //checks if protection value matches any executable definitions
-BOOLEAN IsExecutable(ULONG Protection) {
+BOOLEAN IsExecutable(_In_ ULONG Protection)
+{
     //strip modifiers
     ULONG baseProtect = Protection & 0xFF;
 
@@ -750,7 +878,7 @@ BOOLEAN IsExecutable(ULONG Protection) {
 
 
 //searches pool for possible pdata sections
-BOOLEAN FindPdataTable(PUCHAR PoolB, SIZE_T PoolSize)
+BOOLEAN FindPdataTable(_In_ PUCHAR PoolB, _In_ SIZE_T PoolSize)
 {
     //at least 6 entries
     if (PoolSize < sizeof(RUNTIME_FUNCTION) * 6)
@@ -881,11 +1009,11 @@ BOOLEAN BigPoolEnum(VOID)
                     if (bigPoolCopy)
                     {
                         SIZE_T bytesRead = 0;
-                        MM_COPY_ADDRESS srcAddr = { 0 };
-                        srcAddr.VirtualAddress = (PVOID)poolVA;
+                        MM_COPY_ADDRESS srcAddy = { 0 };
+                        srcAddy.VirtualAddress = (PVOID)poolVA;
 
 
-                        status = MmCopyMemory(bigPoolCopy, srcAddr, scanSize, MM_COPY_MEMORY_VIRTUAL, &bytesRead);
+                        status = MmCopyMemory(bigPoolCopy, srcAddy, scanSize, MM_COPY_MEMORY_VIRTUAL, &bytesRead);
 
                         if (NT_SUCCESS(status) && bytesRead >= HEADER_SIZE + 0x10)
                         {
@@ -934,20 +1062,20 @@ BOOLEAN BigPoolEnum(VOID)
 
                             if (allZero && codeAfterPE)
                             {
-                                DbgPrint("[Anticheat] [BigPoolEnum] Wiped PE header found in pool 0x%p\n", (PVOID)poolVA);
+                                KdPrint(("[Anticheat] [BigPoolEnum] Wiped PE header found in pool 0x%p\n", (PVOID)poolVA));
                                 toRet = TRUE;
                             }
 
                             if (peDetected)
                             {
-                                DbgPrint("[Anticheat] [BigPoolEnum] PE header found in pool 0x%p\n", (PVOID)poolVA);
+                                KdPrint(("[Anticheat] [BigPoolEnum] PE header found in pool 0x%p\n", (PVOID)poolVA));
                                 toRet = TRUE;
                             }
 
                             //.pdata scan for RUNTIME_FUNCTION
                             if (FindPdataTable(bigPoolCopy, bytesRead))
                             {
-                                DbgPrint("[Anticheat] [BigPoolEnum] .pdata tables found in pool 0x%p\n", (PVOID)poolVA);
+                                KdPrint(("[Anticheat] [BigPoolEnum] .pdata tables found in pool 0x%p\n", (PVOID)poolVA));
                                 toRet = TRUE;
                             }
                         }
