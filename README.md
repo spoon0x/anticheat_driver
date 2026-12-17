@@ -3,7 +3,7 @@
 A windows anticheat driver paired with a usermode game. Kernel driver uses different cheat detection methods and anti dynamic analysis, the game includes a small custom vm and anti static analysis methods. Some detection methods used here are inspired by older versions of battleye and eac.
 
 # Environment
-**OS:** Windows 10 x64 Build 2004
+**OS:** Windows 10 x64 Build 2004 and Windows 11 x64 with `BLOCK_WIN_VERSION_SPECIFIC_FUNCTIONS`
 
 **Device:** VirtualBox
 
@@ -41,7 +41,7 @@ Validates driver authenticode and signature against `DriverSiPolicy.p7b` as well
 
 **Manually mapped driver detection and PoolBigPageTable scanning**
 
-Checks system (PID 4) threads for execution outside of valid driver space with stack walking. Enumerates `PoolBigPageTable` entries for PE headers, wiped PE headers and .pdata sections
+Checks system (PID 4) threads for execution outside of valid driver space with stack walking. Enumerates `PoolBigPageTable` entries for PE headers, wiped PE headers and .pdata sections. Scans sections of loaded drivers for potential mapped drivers
 
 **DLL injection prevention**
 
@@ -215,6 +215,10 @@ It locks `PiDDBCacheTable` and `MmUnloadedDrivers` (`PsLoadedModuleResource` and
 * Validates that the Blink of the next entry leads back to current entry
 * Checks if the number of entries is above `NumberGenericTableElements + 64`
 
+**PsLoadedModuleList loop**
+* Walks through all loaded module sections.
+* If a section is executable and the `Characteristics` field doesn't have `IMAGE_SCN_MEM_EXECUTE` bits the section gets scanned for a PE header and a wiped PE header. This is done by checking if the first 0x1000 bytes are all set to 0 and bytes 0x1000 to 0x1010 are non zero
+
 **Final check**
 * Compares all counts `(rtlTableCount != expectedCount || listEntryCount != expectedCount || rtlTableCount != listEntryCount || foundInLoadedCound != loadedTotalCount)` to detect any incomplete cleears of entries
 
@@ -296,34 +300,3 @@ sc start anticheat_driver
 timeout /t 5 /nobreak >nul
 "C:/anticheat_driver/antiGame.exe"
 ```
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
