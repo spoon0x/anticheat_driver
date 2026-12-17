@@ -85,4 +85,5 @@ const SIGSCAN_DATA MmUnloadedDrivers_sigscan = { (UCHAR*)"\x0F\x84\x00\x00\x00\x
 const SIGSCAN_DATA PiDDBLock_sigscan = { (UCHAR*)"\xE8\x00\x00\x00\x00\x8B\xD8\x3D\x00\x00\x00\x00\x75\x1A\x4C" , (UCHAR*)"x????xxx????xxx", 15, -0x1C + 3 };
 const SIGSCAN_DATA PsLoadedModuleList_sigscan = { (UCHAR*)"\x48\x8B\x51\x30\x48\x3B\xF2" , (UCHAR*)"xxxxxxx", 7, -0xC + 3 };
 
-
+const SIGSCAN_DATA PoolBigPageTable_sigscan = { (UCHAR*)"\xE9\x00\x00\x00\x00\x48\x8B\x05\x00\x00\x00\x00\x48\x89\x98", (UCHAR*)"x????xxx????xxx", (ULONG)15, (-0xA + 0x3) };
+const UINT64 PoolBigPageTable_size_offset = 0x18;
