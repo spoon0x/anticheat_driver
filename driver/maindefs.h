@@ -79,8 +79,8 @@ extern const SIGSCAN_DATA PiDDBCacheTable_sigscan;
 extern const SIGSCAN_DATA MmUnloadedDrivers_sigscan;
 extern const SIGSCAN_DATA PiDDBLock_sigscan;
 extern const SIGSCAN_DATA PsLoadedModuleList_sigscan;
-
-
+extern const SIGSCAN_DATA PoolBigPageTable_sigscan;
+extern const UINT64 PoolBigPageTable_size_offset;
 
 
 
