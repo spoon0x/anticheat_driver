@@ -39,9 +39,9 @@ Detects virtual machines using `__cpuid` bit checks, timing checks, core counts 
 
 Validates driver authenticode and signature against `DriverSiPolicy.p7b` as well as a custom black/whitelist
 
-**Manually mapped driver detection**
+**Manually mapped driver detection and PoolBigPageTable scanning**
 
-Checks system (PID 4) threads for execution outside of valid driver space with stack walking
+Checks system (PID 4) threads for execution outside of valid driver space with stack walking. Enumerates `PoolBigPageTable` entries for PE headers, wiped PE headers and .pdata sections
 
 **DLL injection prevention**
 
@@ -167,13 +167,15 @@ On exit it clears `gamePID` and `parentPID` if they match the process and unlock
 ### System
 `integrityMonitorThread` runs immediately on first loop and then every 2 seconds
 
-`SystemEnvTrusted` checks whether the system is safe to run in, it determines this by checking that there is no kernel debugger attached, that kernel debugging is disabled, code integrity signature enforcement is enabled and that testsigning is disabled (testsigning check is disabled for testing). HVCI could also be added. 
+`SystemEnvTrusted` checks whether the system is safe to run in, it determines this by checking that there is no kernel debugger attached, that kernel debugging is disabled, code integrity signature enforcement is enabled and that testsigning is disabled (testsigning check is disabled for testing). HVCI could also be added.
 
 `InsideVM` is called from `SystemEnvTrusted` and checks for:
 * `InsideVM_cpuidBits` calls `__cpuid` to read vendorName, hypervisor and hypervisor feature bits. If any of these don't match what is expected they are flagged.
 * `InsideVM_cpuCount` counts physical cpu cores, l1 and l2 caches. If any of these dont match the expected size or there is a count mismatch this function flags it.
 * `InsideVM_cpuidTiming` checks machine speed by measuring how long a single `__cpuid` call takes. It takes the lowest of `CPUID_TIMING_SAMPLES` samples. If the fastest execution time is higher than `CPUID_VM_MAX_TIMING` it gets flagged.
 * `InsideVM_syntheticMsr` checks for known synthetic msr values by calling `__readmsr` on them and checking if error `STATUS_PRIVILEGED_INSTRUCTION ` occurs. If it doesn't it means the driver is inside a VM
+
+Runs a `PoolBigPageTable` scan.
 
 Checks for manually mapped driver threads (from `mappedDrivers.c`).
 
@@ -188,15 +190,20 @@ Sections of the game and the payload are hashed (`.text`, `.dprot`, `.vmexec`, `
 
 If `goBool` is not either of those `stallTicks` gets incremented. If this mismatch happens again the program is terminated. This could happen accidentally if the driver caught it in a decrypting state 2 times in a row but the chances of that are extremely low
 
-## PiDDBCacheTable and MmUnloadedDrivers enumeration (piddb.c)
+## PiDDBCacheTable, MmUnloadedDrivers and PoolBigPageTable enumeration (piddb.c)
 Optional and version specific. Define `BLOCK_WIN_VERSION_SPECIFIC_FUNCTIONS` in `maindefs.h` to disable.
+
+`BigPoolEnum` enumerates `PoolBigPageTable` entires with a size over 0x1010 bytes. It finds this table and size using a signature scan, loops though these entries and inspects non paged pools with execute permissions. 3 checks are perfomed on each entry:
+* Valid PE header detection: This is done by checking if the first 2 bytes match `'MZ'` then checking if bytes at `e_lfanew` match `'PE\0\0'`
+* Wiped PE header detection: If the first 0x1000 bytes of the pool are all zero and one of the next 10 bytes is non zero the pool is flagged as having a wiped header
+* `.pdata` section detection: The pool is scanned for anything resembling a valid pdata section. `BeginAddress` and `EndAddress` must both be inside the pool, `EndAddress` must be higher than `BeginAddress` and the size of the function must be lower than 0x40000 bytes. Each entry must have a `BeginAddress` that is bigger than the last, `UNWIND_INFO` header version must be 1 or 2 and flags must be <= 4. If all of these are true for at least 6 consecutive fields the pool is flagged as having a valid `.pdata` section
 
 `EnumUnloadedDrivers` finds `PiDDBCacheTable`, `MmUnloadedDrivers` and `PiDDBLock` using signature scanning.
 
 It locks `PiDDBCacheTable` and `MmUnloadedDrivers` (`PsLoadedModuleResource` and `PiDDBLock`) then performs these checks:
 
 **First unloaded check**
-* Checks `MmUnloadedDrivers` for StartAddress and EndAddress address mismatches. Creates a `PiDDBCacheTable` snapshot if one doesn't already exist, size limit for it is `NumberGenericTableElements + 128`.
+* Checks `MmUnloadedDrivers` for StartAddress and EndAddress mismatches. Creates a `PiDDBCacheTable` snapshot if one doesn't already exist, size limit for it is `NumberGenericTableElements + 128`.
 
 **Inside the AVL loop**
 * Loops over the live cache table using the AVL tree, it validates that these entries are in the snapshot using TimeDateStamp and NameLength and DriverName. This is done to detect table spoofing.
@@ -232,7 +239,7 @@ It tries to exit the process with `ZwTerminateProcess`. If that doesn't work it 
 * Does not check if patchguard works
 * Marks all threads running outside valid address space as manually mapped
 * Blindly blocks all DLLs not in system paths and blindly allows all DLLs in those directories
-
+* Finds the game using a filename. Should check for a signature
 
 
 
