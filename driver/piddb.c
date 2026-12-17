@@ -11,6 +11,7 @@ PLIST_ENTRY PsLoadedModuleList = 0;
 PPIDDB_SNAPSHOT PiDDBSnap = NULL;
 ULONG PiDDBSnapCount = 0;
 ULONG PiDDBSnapMax = 0;
+PUCHAR poolTable_ptr = 0;
 
 
 //simple signature scan
@@ -66,6 +67,9 @@ NTSTATUS GetVarsForPiDDBCheck(_Out_ PRTL_AVL_TABLE* PiDDB_ptr_out, _Out_ PUNLOAD
         KdPrint(("[Anticheat] [MappedDriver] GetPiDDB_and_MmUnloadedDrivers QuerySystemInfo failed\n"));
         return status;
     }
+
+    if (!sysInfo->NumberOfModules)
+        return status;
 
     RTL_PROCESS_MODULE_INFORMATION ntoskrnl = sysInfo->Modules[0];
     IMAGE_DOS_HEADER dosHeader = { 0 }; 
@@ -565,6 +569,403 @@ release:
     return status;
     
 }
+
+
+
+
+
+
+
+
+
+
+
+
+NTSTATUS ReadPhysical_8(_In_ ULONG64 PhysAddy, _Out_ ULONG64* ReadOut)
+{
+    MM_COPY_ADDRESS Source = { 0 };
+    Source.PhysicalAddress.QuadPart = (LONGLONG)PhysAddy;
+    SIZE_T BytesRead = 0;
+
+    return MmCopyMemory(ReadOut, Source, sizeof(ULONG64), MM_COPY_MEMORY_PHYSICAL, &BytesRead);
+}
+
+
+
+
+ULONG PTEBitsToProt(BOOLEAN IsWritable, BOOLEAN IsExecutable, BOOLEAN IsCacheDisabled) {
+    ULONG protect = PAGE_NOACCESS;
+
+    if (IsExecutable) {
+        protect = IsWritable ? PAGE_EXECUTE_READWRITE : PAGE_EXECUTE_READ;
+    }
+    else {
+        protect = IsWritable ? PAGE_READWRITE : PAGE_READONLY;
+    }
+
+    if (IsCacheDisabled) {
+        protect |= PAGE_NOCACHE;
+    }
+
+    return protect;
+}
+
+
+//extracts protection of address by walking PTE
+NTSTATUS GetPTEProtection(_In_ ULONG64 Cr3, _In_ PVOID VirtualAddy, _Out_ PULONG ProtOut, _Out_ PBOOLEAN OwnerOut)
+{
+    if (!ProtOut) return STATUS_INVALID_PARAMETER;
+
+    *ProtOut = PAGE_NOACCESS;
+    if (OwnerOut) 
+        *OwnerOut = FALSE;
+
+    ULONG64 virtLocal = (ULONG64)VirtualAddy;
+    ULONG64 indices[4] = {
+        (virtLocal >> 39) & 0x1FF, // PML4
+        (virtLocal >> 30) & 0x1FF, // PDPT
+        (virtLocal >> 21) & 0x1FF, // PD
+        (virtLocal >> 12) & 0x1FF  // PT
+    };
+
+    BOOLEAN effectiveWrite = TRUE;
+    BOOLEAN effectiveUser = TRUE;
+    BOOLEAN effectiveNx = FALSE;
+    BOOLEAN cacheDisabled = FALSE;
+
+    ULONG64 tableBase = Cr3 & 0x000FFFFFFFFFF000ULL;
+    HARDWARE_PTE_X64 entry = { 0 };
+
+    for (int level = 0; level < 4; level++) 
+    {
+        NTSTATUS status = ReadPhysical_8(tableBase + (indices[level] * 8), &entry.Value);
+        if (!NT_SUCCESS(status)) {
+            return status;
+        }
+
+        if (!entry.Valid) {
+            *ProtOut = PAGE_NOACCESS;
+            return STATUS_SUCCESS;
+        }
+
+        effectiveWrite &= (BOOLEAN)entry.Write;
+        effectiveUser &= (BOOLEAN)entry.Owner;
+        effectiveNx |= (BOOLEAN)entry.NoExecute;
+
+        if ((level == 1 && entry.LargePage) || (level == 2 && entry.LargePage) || (level == 3)) 
+        {
+
+            cacheDisabled = (BOOLEAN)entry.CacheDisable;
+            *ProtOut = PTEBitsToProt(
+                effectiveWrite,
+                !effectiveNx,
+                cacheDisabled
+            );
+
+            if (OwnerOut) {
+                *OwnerOut = effectiveUser;
+            }
+            return STATUS_SUCCESS;
+        }
+
+        tableBase = entry.PageFrameNumber << 12;
+    }
+
+    return STATUS_UNSUCCESSFUL;
+}
+
+
+
+
+
+
+
+
+
+//SigScanDirect wrapper for ntoskrnl
+UINT64 ScanNtoskrnl(_In_ const UCHAR Pattern[], _In_ const UCHAR Mask[], _In_ ULONG PatternSize, _In_ LONG Adjustment)
+{
+    PRTL_PROCESS_MODULES sysInfo = (PRTL_PROCESS_MODULES)QuerySysInfo(SystemModuleInformation);
+
+    if (sysInfo == NULL)
+    {
+        return 0;
+    }
+
+    RTL_PROCESS_MODULE_INFORMATION ntoskrnl = sysInfo->Modules[0];
+    IMAGE_DOS_HEADER dosHeader = { 0 };
+    SIZE_T bytesRead = 0;
+    MM_COPY_ADDRESS readAddy = { 0 };
+    readAddy.VirtualAddress = ntoskrnl.ImageBase;
+    NTSTATUS status = MmCopyMemory(&dosHeader, readAddy, sizeof(IMAGE_DOS_HEADER), MM_COPY_MEMORY_VIRTUAL, &bytesRead);
+
+
+    if (!NT_SUCCESS(status) || dosHeader.e_magic != IMAGE_DOS_SIGNATURE)
+    {
+        goto free_and_return;
+    }
+
+    PIMAGE_NT_HEADERS64 ntHeaders = (PIMAGE_NT_HEADERS64)((UINT64)ntoskrnl.ImageBase + dosHeader.e_lfanew);
+    PIMAGE_SECTION_HEADER secHeader = IMAGE_FIRST_SECTION(ntHeaders);
+
+    //loop through sections
+    for (ULONG i = 0; i < ntHeaders->FileHeader.NumberOfSections; i++, secHeader++)
+    {
+        if (!(secHeader->Characteristics & IMAGE_SCN_MEM_EXECUTE) || (secHeader->Characteristics & IMAGE_SCN_MEM_DISCARDABLE))
+            continue;
+
+        UINT64 secStart = (UINT64)ntoskrnl.ImageBase + secHeader->VirtualAddress;
+        ULONG secSize = secHeader->Misc.VirtualSize;
+
+
+        UINT64 outAddy = SigScanDirect((PVOID)secStart, (PVOID)(secStart + secSize), Pattern, Mask, PatternSize);
+        if (outAddy)
+        {
+            outAddy += Adjustment;
+            ExFreePoolWithTag(sysInfo, SCAN_POOL_TAG);
+            return outAddy;
+        }
+
+    }
+free_and_return:
+
+    ExFreePoolWithTag(sysInfo, SCAN_POOL_TAG);
+    return 0;
+}
+
+
+
+//checks if protection value matches any executable definitions
+BOOLEAN IsExecutable(ULONG Protection) {
+    //strip modifiers
+    ULONG baseProtect = Protection & 0xFF;
+
+    return (baseProtect == PAGE_EXECUTE ||
+        baseProtect == PAGE_EXECUTE_READ ||
+        baseProtect == PAGE_EXECUTE_READWRITE ||
+        baseProtect == PAGE_EXECUTE_WRITECOPY);
+}
+
+
+
+
+//searches pool for possible pdata sections
+BOOLEAN FindPdataTable(PUCHAR PoolB, SIZE_T PoolSize)
+{
+    //at least 6 entries
+    if (PoolSize < sizeof(RUNTIME_FUNCTION) * 6)
+        return FALSE;
+
+
+    for (SIZE_T offset = 0; offset + (sizeof(RUNTIME_FUNCTION) * 6) <= PoolSize; offset += 4)
+    {
+        ULONG validCount = 0;
+        ULONG prevEnd = 0;
+
+        for (SIZE_T entryIdx = 0; entryIdx < 16; entryIdx++)
+        {
+            SIZE_T currentPos = offset + (entryIdx * sizeof(RUNTIME_FUNCTION));
+            if (currentPos + sizeof(RUNTIME_FUNCTION) > PoolSize)
+                break;
+
+            PRUNTIME_FUNCTION runtimeF = (PRUNTIME_FUNCTION)(PoolB + currentPos);
+
+            //check if vars fit expected values
+            if (runtimeF->BeginAddress == 0 || runtimeF->BeginAddress >= runtimeF->EndAddress || 
+                runtimeF->EndAddress >= PoolSize || (runtimeF->EndAddress - runtimeF->BeginAddress) > 0x40000)
+            {
+                break;
+            }
+
+            //needs to be sorted by BeginAddress
+            if (entryIdx > 0 && runtimeF->BeginAddress < prevEnd)
+            {
+                break;
+            }
+
+            //entire UnwindInfoAddress must fit and be 4 byte aligned
+            if ((runtimeF->UnwindInfoAddress & 3) != 0 || runtimeF->UnwindInfoAddress >= PoolSize - 4)
+            {
+                break;
+            }
+
+            //UNWIND_INFO header validation:
+            //low 3 bits = version (1 or 2)
+            //upper 5 bits = flags (<= 4 UNW_FLAG_EHANDLER | UNW_FLAG_UHANDLER | UNW_FLAG_CHAININFO)
+
+            UCHAR unwindVersionAndFlags = PoolB[runtimeF->UnwindInfoAddress];
+            UCHAR version = unwindVersionAndFlags & 0x07;
+            UCHAR flags = (unwindVersionAndFlags >> 3) & 0x1F;
+
+            if ((version != 1 && version != 2) || flags > 4) {
+                break;
+            }
+
+            prevEnd = runtimeF->EndAddress;
+            validCount++;
+
+            //6 valid entries means high chance of .pdata
+            if (validCount >= 6)  {
+                return TRUE;
+            }
+        }
+    }
+
+    return FALSE;
+}
+
+
+
+
+//enumerates PoolBigPageTable pools for pe headers, wiped pe headers and .pdata sections
+BOOLEAN BigPoolEnum(VOID)
+{
+    if (!poolTable_ptr)
+    {
+        poolTable_ptr = (PUCHAR)ScanNtoskrnl(PoolBigPageTable_sigscan.pattern, PoolBigPageTable_sigscan.mask, PoolBigPageTable_sigscan.size, PoolBigPageTable_sigscan.adjustment);
+
+        if (poolTable_ptr)
+            poolTable_ptr = *(INT32*)(poolTable_ptr)+poolTable_ptr + 4;
+        else {
+            KdPrint(("[Anticheat] [BigPoolEnum] PoolBigPageTable sigscan failed\n"));
+            return FALSE;
+        }
+            
+    }
+
+    PPOOL_TRACKER_BIG_PAGES poolTable = *(PPOOL_TRACKER_BIG_PAGES*)poolTable_ptr;
+
+    if (!MmIsAddressValid(poolTable))
+    {
+        KdPrint(("[Anticheat] [BigPoolEnum] Invalid bigPoolTable\n"));
+        return FALSE;
+    }
+    
+    UINT64 poolTable_size = *(UINT64*)((PCHAR)poolTable_ptr + PoolBigPageTable_size_offset);
+
+
+    BOOLEAN toRet = FALSE;
+
+    for (SIZE_T i = 0; i < poolTable_size; i++) 
+    {
+        ULONGLONG poolVA = poolTable[i].Va;
+
+        //skip empty/freed entries
+        if (poolVA == 0 || (poolVA & POOL_BIG_TABLE_ENTRY_FREE)) 
+        {
+            continue;
+        }
+
+        poolVA = poolVA & ~1ULL;
+
+        //non paged pools
+        if ((poolTable[i].PoolType & PagedPool) == 0)
+        {
+            ULONG protection = 0;
+            BOOLEAN owner = FALSE;
+
+            //get real pte protection, avoids hooks and spoofing
+            NTSTATUS status = GetPTEProtection(__readcr3(), (PVOID)poolVA, &protection, &owner);
+
+            if (NT_SUCCESS(status)) 
+            {
+
+                //could also add scanning for exec on all pages in pool
+
+                if (IsExecutable(protection) && poolTable[i].NumberOfBytes >= HEADER_SIZE + 0x10)
+                {
+                    //capping the scan at 2mb
+                    SIZE_T scanSize = min(poolTable[i].NumberOfBytes, 0x200000);
+
+                    PUCHAR bigPoolCopy = (PUCHAR)ExAllocatePool2(POOL_FLAG_NON_PAGED, scanSize, SCAN_POOL_TAG);
+                    if (bigPoolCopy)
+                    {
+                        SIZE_T bytesRead = 0;
+                        MM_COPY_ADDRESS srcAddr = { 0 };
+                        srcAddr.VirtualAddress = (PVOID)poolVA;
+
+
+                        status = MmCopyMemory(bigPoolCopy, srcAddr, scanSize, MM_COPY_MEMORY_VIRTUAL, &bytesRead);
+
+                        if (NT_SUCCESS(status) && bytesRead >= HEADER_SIZE + 0x10)
+                        {
+
+
+
+                            
+                            BOOLEAN allZero = TRUE;
+                            BOOLEAN peDetected = FALSE;
+
+                            //check for pe header and wiped header
+                            for (SIZE_T offset = 0; offset < HEADER_SIZE; offset++)
+                            {
+                                if (bigPoolCopy[offset] != 0)
+                                {
+                                    allZero = FALSE;
+                                }
+
+
+                                if (offset + sizeof(IMAGE_DOS_HEADER) <= HEADER_SIZE && bigPoolCopy[offset] == 0x4D && bigPoolCopy[offset + 1] == 0x5A)
+                                {
+                                    PIMAGE_DOS_HEADER dos = (PIMAGE_DOS_HEADER)(bigPoolCopy + offset);
+                                    if (dos->e_lfanew > 0 && dos->e_lfanew < 0x400 && (offset + dos->e_lfanew + sizeof(ULONG)) <= HEADER_SIZE)
+                                    {
+
+                                        ULONG peSig = *(ULONG*)(bigPoolCopy + offset + dos->e_lfanew);
+                                        if (peSig == IMAGE_NT_SIGNATURE) { 
+                                            peDetected = TRUE; 
+                                        }
+
+
+                                    }
+                                }
+                            }
+
+                            //check if there are non zero bytes right after pe header
+                            BOOLEAN codeAfterPE = FALSE;
+                            for (SIZE_T offset = HEADER_SIZE; offset < HEADER_SIZE + 0x10; offset++)
+                            {
+                                if (bigPoolCopy[offset] != 0)
+                                {
+                                    codeAfterPE = TRUE;
+                                    break;
+                                }
+                            }
+
+                            if (allZero && codeAfterPE)
+                            {
+                                DbgPrint("[Anticheat] [BigPoolEnum] Wiped PE header found in pool 0x%p\n", (PVOID)poolVA);
+                                toRet = TRUE;
+                            }
+
+                            if (peDetected)
+                            {
+                                DbgPrint("[Anticheat] [BigPoolEnum] PE header found in pool 0x%p\n", (PVOID)poolVA);
+                                toRet = TRUE;
+                            }
+
+                            //.pdata scan for RUNTIME_FUNCTION
+                            if (FindPdataTable(bigPoolCopy, bytesRead))
+                            {
+                                DbgPrint("[Anticheat] [BigPoolEnum] .pdata tables found in pool 0x%p\n", (PVOID)poolVA);
+                                toRet = TRUE;
+                            }
+                        }
+
+
+                        ExFreePoolWithTag(bigPoolCopy, SCAN_POOL_TAG);
+                    }
+                }
+            }
+        }
+
+    }
+
+
+    return toRet;
+}
+
+
 
 
 
