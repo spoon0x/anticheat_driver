@@ -129,7 +129,7 @@ BOOLEAN InspectSystemThreadStack(_In_ HANDLE ThreadId, _In_ PRTL_PROCESS_MODULES
 
     if (KeInsertQueueApc(&stackContext->Apc, NULL, NULL, IO_NO_INCREMENT)) {
         LARGE_INTEGER timeout;
-        timeout.QuadPart = -100000LL; //10 ms
+        timeout.QuadPart = -1000000LL; //100 ms
 
         KeWaitForSingleObject(&stackContext->Done, Executive, KernelMode, FALSE, &timeout);
 
@@ -289,6 +289,8 @@ BOOLEAN DetectMMDriverThreads(VOID)
     ExFreePoolWithTag(modules, SCAN_POOL_TAG);
     return detected;
 }
+
+
 
 
 
