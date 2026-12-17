@@ -179,6 +179,14 @@ VOID IntegrityMonitorThread(_In_ PVOID Context)
         }
 
 #ifndef BLOCK_WIN_VERSION_SPECIFIC_FUNCTIONS
+        
+        if (BigPoolEnum())
+        {
+            KdPrint(("[Anticheat] [Integrity] BigPoolEnum returned true\n"));
+            allowGameLoad = FALSE;
+            closeGame = TRUE;
+        }
+
         if (DetectMMDriverThreads())
         {
             KdPrint(("[Anticheat] [Integrity] DetectManuallyMappedDriverThreads returned true\n"));
