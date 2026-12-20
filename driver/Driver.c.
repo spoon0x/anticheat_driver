@@ -20,6 +20,43 @@ UCHAR dumpTag[16] = "AC_DMP";
 KBUGCHECK_CALLBACK_RECORD bugCallbackRecord = { 0 };
 KBUGCHECK_REASON_CALLBACK_RECORD bugReasonRecord = { 0 };
 
+UINT64 unloadC = 0;
+
+//moved from unload and early exits
+VOID UnregisterDriver(VOID)
+{
+    //unregistering in reverse order
+    switch (unloadC)
+    {
+        case 8:
+            PsSetCreateProcessNotifyRoutineEx(ProcessNotifyCallback, TRUE);
+        case 7:
+            KeDeregisterBugCheckReasonCallback(&bugReasonRecord);
+        case 6:
+        {
+            KeDeregisterBugCheckCallback(&bugCallbackRecord);
+            CleanupMdlRegions();
+        }
+        case 5:
+            StopIntegrityThread();
+        case 4:
+            UnregisterObCallback();
+        case 3:
+            UnregisterDllFilter();
+        case 2:
+            PsRemoveLoadImageNotifyRoutine(LoadImageNotifyRoutine);
+        case 1:
+            UnloadPolicyDB(); //FreeDrvBlocklistPolicy();
+    }
+
+
+    unloadC = 0;
+}
+
+
+
+
+
 NTSTATUS DriverEntry(
     _In_ PDRIVER_OBJECT DriverObject,
     _In_ PUNICODE_STRING RegistryPath
@@ -30,8 +67,6 @@ NTSTATUS DriverEntry(
 
     DriverObject->DriverUnload = DriverUnload;
 
-    
-
     UNICODE_STRING policyPath;
     RtlInitUnicodeString(&policyPath, L"\\SystemRoot\\System32\\CodeIntegrity\\driversipolicy.p7b");
     //loading driver blocklist policy first so callback and startup scan can use it immediately
@@ -39,9 +74,10 @@ NTSTATUS DriverEntry(
     KdPrint(("[Anticheat] LoadPolicyDB status: 0x%08X\n", status));
     if (!NT_SUCCESS(status)) {
         KdPrint(("[Anticheat] LoadPolicyDB failed: 0x%08X\n", status));
+        UnregisterDriver();
         return status;
     }
-
+    unloadC++;
 
     
 
@@ -50,22 +86,21 @@ NTSTATUS DriverEntry(
     KdPrint(("[Anticheat] PsSetLoadImageNotifyRoutine status: 0x%08X\n", status));
     if (!NT_SUCCESS(status)) {
         KdPrint(("[Anticheat] PsSetLoadImageNotifyRoutine failed: 0x%08X\n", status));
-        UnloadPolicyDB();
+        UnregisterDriver();
         return status;
     }
-
-
+    unloadC++;
+    
     
 
     status = RegisterDllFilter(DriverObject);
     KdPrint(("[Anticheat] RegisterDllFilter status: 0x%08X\n", status));
     if (!NT_SUCCESS(status)) {
         KdPrint(("[Anticheat] RegisterDllFilter failed: 0x%08X\n", status));
-        PsRemoveLoadImageNotifyRoutine(LoadImageNotifyRoutine);
-        UnloadPolicyDB();
+        UnregisterDriver();
         return status;
     }
-
+    unloadC++;
 
     
 
@@ -78,15 +113,13 @@ NTSTATUS DriverEntry(
     KdPrint(("[Anticheat] RegisterObCallback status: 0x%08X\n", status));
     if (!NT_SUCCESS(status)) {
         KdPrint(("[Anticheat] RegisterObCallback failed: 0x%08X\n", status));
-        UnregisterDllFilter();
-        PsRemoveLoadImageNotifyRoutine(LoadImageNotifyRoutine);
-        UnloadPolicyDB();
+        UnregisterDriver();
         return status;
     }
-
+    unloadC++;
     
 
-
+    
 
     //moved before ProcessNotifyCallbackEx
     //scan system and game integrity (system settings, game sections)
@@ -94,13 +127,10 @@ NTSTATUS DriverEntry(
     KdPrint(("[Anticheat] StartIntegrityMonitor status: 0x%08X\n", status));
     if (!NT_SUCCESS(status)) {
         KdPrint(("[Anticheat] StartIntegrityMonitor failed: 0x%08X\n", status));
-        UnregisterObCallback();
-        UnregisterDllFilter();
-        PsRemoveLoadImageNotifyRoutine(LoadImageNotifyRoutine);
-        UnloadPolicyDB();
+        UnregisterDriver();
         return status;
     }
-
+    unloadC++;
 
     
 
@@ -118,24 +148,8 @@ NTSTATUS DriverEntry(
 #endif
 
     
-
-
-    //scan for game, set up comms, refuse load if blocked by allowGameLoad. start last and let previous checks run first
-    status = PsSetCreateProcessNotifyRoutineEx(ProcessNotifyCallback, FALSE);
-    KdPrint(("[Anticheat] PsSetCreateProcessNotifyRoutineEx status: 0x%08X\n", status));
-    if (!NT_SUCCESS(status)) {
-        KdPrint(("[Anticheat] PsSetCreateProcessNotifyRoutineEx failed: 0x%08X\n", status));
-        StopIntegrityThread();
-        UnregisterObCallback();
-        UnregisterDllFilter();
-        PsRemoveLoadImageNotifyRoutine(LoadImageNotifyRoutine);
-        UnloadPolicyDB();
-        return status;
-    }
-
     KeInitializeCallbackRecord(&bugCallbackRecord);
 
-    
     //clear game memory when callback is triggered
 
     BOOLEAN cbSuccess = KeRegisterBugCheckCallback(&bugCallbackRecord, BugcheckScrubCb, dumpTag, sizeof(dumpTag), (PUCHAR)"AnticheatBugCB");
@@ -144,14 +158,11 @@ NTSTATUS DriverEntry(
     
     if (!cbSuccess) {
         KdPrint(("[Anticheat] KeRegisterBugCheckCallback failed: 0x%08X\n", cbSuccess));
-        PsSetCreateProcessNotifyRoutineEx(ProcessNotifyCallback, TRUE);
-        StopIntegrityThread();
-        UnregisterObCallback();
-        UnregisterDllFilter();
-        PsRemoveLoadImageNotifyRoutine(LoadImageNotifyRoutine);
-        UnloadPolicyDB();
+        UnregisterDriver();
         return STATUS_FAILED_DRIVER_ENTRY;
     }
+    unloadC++;
+
 
 
     //newer version of KeRegisterBugCheckCallback
@@ -162,43 +173,28 @@ NTSTATUS DriverEntry(
 
     if (!cbSuccess) {
         KdPrint(("[Anticheat] KeRegisterBugCheckReasonCallback failed: 0x%08X\n", cbSuccess));
-        KeDeregisterBugCheckCallback(&bugCallbackRecord);
-        PsSetCreateProcessNotifyRoutineEx(ProcessNotifyCallback, TRUE);
-        StopIntegrityThread();
-        UnregisterObCallback();
-        UnregisterDllFilter();
-        PsRemoveLoadImageNotifyRoutine(LoadImageNotifyRoutine);
-        UnloadPolicyDB();
+        UnregisterDriver();
         return STATUS_FAILED_DRIVER_ENTRY;
     }
+    unloadC++;
 
-
-    /*
-    {
-        LARGE_INTEGER interval;
-        interval.QuadPart = -5 * 1000 * 1000 * 10; //5 seconds
-        KeDelayExecutionThread(KernelMode, FALSE, &interval);
-
-        KdPrint(("[Anticheat] EARLY EXIT\n"));
-
-        KeDeregisterBugCheckReasonCallback(&bugReasonRecord);
-        KeDeregisterBugCheckCallback(&bugCallbackRecord);
-        PsSetCreateProcessNotifyRoutineEx(ProcessNotifyCallback, TRUE);
-        CleanupMdlRegions();
-        StopIntegrityThread();
-        UnregisterObCallback();
-        UnregisterDllFilter();
-        PsRemoveLoadImageNotifyRoutine(LoadImageNotifyRoutine);
-        UnloadPolicyDB();
+    //scan for game, set up comms, refuse load if blocked by allowGameLoad. start last and let previous checks run first
+    status = PsSetCreateProcessNotifyRoutineEx(ProcessNotifyCallback, FALSE);
+    KdPrint(("[Anticheat] PsSetCreateProcessNotifyRoutineEx status: 0x%08X\n", status));
+    if (!NT_SUCCESS(status)) {
+        KdPrint(("[Anticheat] PsSetCreateProcessNotifyRoutineEx failed: 0x%08X\n", status));
+        UnregisterDriver();
         return status;
     }
-    */
+    unloadC++;
 
 
 
     KdPrint(("[Anticheat] Anticheat driver loaded\n"));
     return STATUS_SUCCESS;
+
 }
+
 
 VOID DriverUnload(_In_ PDRIVER_OBJECT DriverObject) {
     UNREFERENCED_PARAMETER(DriverObject);
@@ -222,23 +218,11 @@ VOID DriverUnload(_In_ PDRIVER_OBJECT DriverObject) {
             ObDereferenceObject(gameProcess);
         }
     }
-        
 
-    //unregistering in reverse order
-    KeDeregisterBugCheckReasonCallback(&bugReasonRecord);
-    KeDeregisterBugCheckCallback(&bugCallbackRecord);    
-
-    PsSetCreateProcessNotifyRoutineEx(ProcessNotifyCallback, TRUE);
-
-    CleanupMdlRegions();
-
-
-    StopIntegrityThread();
-    UnregisterObCallback();
-    UnregisterDllFilter();
-    PsRemoveLoadImageNotifyRoutine(LoadImageNotifyRoutine);
-    //FreeDrvBlocklistPolicy();
-    UnloadPolicyDB();
+    UnregisterDriver();
+    
+    
+   
 
     KdPrint(("[Anticheat] Anticheat driver unloaded\n"));
 }
